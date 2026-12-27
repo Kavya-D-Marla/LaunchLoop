@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: launchloop-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-launchloop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-launchloop}
+      POSTGRES_DB: ${POSTGRES_DB:-launchloop}
+    ports:
+      - "5432:5432"
+    volumes:
+      - launchloop_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-launchloop} -d ${POSTGRES_DB:-launchloop}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: launchloop-backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-launchloop}:${POSTGRES_PASSWORD:-launchloop}@postgres:5432/${POSTGRES_DB:-launchloop}
+      DATABASE_SYNC_URL: postgresql+psycopg2://${POSTGRES_USER:-launchloop}:${POSTGRES_PASSWORD:-launchloop}@postgres:5432/${POSTGRES_DB:-launchloop}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  launchloop_pgdata:
