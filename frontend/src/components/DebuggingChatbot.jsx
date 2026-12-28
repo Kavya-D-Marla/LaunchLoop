@@ -3,7 +3,11 @@ import axios from "axios";
 import { AlertCircle, Bot, FileText, Send, ShieldCheck, Sparkles, User } from "lucide-react";
 import { getApiErrorMessage } from "../services/apiClient";
 import { buildDevChatFallbackReply } from "../services/chatFallback";
-import { sendAiChatMessage } from "../services/launchloopApi";
+import {
+  fetchChatConversations,
+  fetchChatHistory,
+  sendAiChatMessage,
+} from "../services/launchloopApi";
 
 const SUGGESTED_QUESTIONS = [
   "Why did my pipeline fail?",
@@ -25,6 +29,7 @@ export default function DebuggingChatbot({
   usingMockRepos,
 }) {
   const [messages, setMessages] = useState([]);
+  const [conversationId, setConversationId] = useState(null);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -55,28 +60,68 @@ export default function DebuggingChatbot({
     };
   }, [activeAnalysis, logData, selectedRepo?.full_name]);
 
-  // Initialize / reset conversation when the inspected pipeline run changes
+  // Initialize / load persisted conversation when the inspected pipeline run changes
   useEffect(() => {
+    let cancelled = false;
     setErrorMsg("");
     setUsingFallback(false);
+    setConversationId(null);
+
     if (!activeAnalysis) {
       setMessages([]);
       return;
     }
 
-    setMessages([
-      {
-        id: `welcome-${activeAnalysis.run_id}`,
-        role: "assistant",
-        content: `I've loaded the context for ${
-          activeAnalysis.repository_full_name || "this repository"
-        } (Run #${activeAnalysis.run_id} — ${
-          activeAnalysis.analysis?.error_category || "Pipeline Failure"
-        }). Ask any follow-up question below; I'll only suggest fixes for your review.`,
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-  }, [activeAnalysis?.run_id, activeAnalysis?.analysis_id]);
+    const welcomeMsg = {
+      id: `welcome-${activeAnalysis.run_id}`,
+      role: "assistant",
+      content: `I've loaded the context for ${
+        activeAnalysis.repository_full_name || "this repository"
+      } (Run #${activeAnalysis.run_id} — ${
+        activeAnalysis.analysis?.error_category || "Pipeline Failure"
+      }). Ask any follow-up question below; I'll only suggest fixes for your review.`,
+      suggestions: [],
+      timestamp: new Date().toISOString(),
+    };
+
+    if (!backendOnline || usingMockRepos) {
+      setMessages([welcomeMsg]);
+      return;
+    }
+
+    async function loadExistingConversation() {
+      try {
+        const listRes = await fetchChatConversations(activeAnalysis.run_id);
+        const latest = listRes?.items?.[0];
+        if (latest?.conversation_id && !cancelled) {
+          const detail = await fetchChatHistory(latest.conversation_id);
+          if (!cancelled && detail?.messages?.length > 0) {
+            setConversationId(detail.conversation_id);
+            setMessages(
+              detail.messages.map((m) => ({
+                id: `msg-${m.id}`,
+                role: m.role,
+                content: m.content,
+                suggestions: m.suggestions || [],
+                timestamp: m.created_at,
+              }))
+            );
+            return;
+          }
+        }
+      } catch {
+        // If no persisted conversation exists yet or endpoint is unavailable, start fresh
+      }
+      if (!cancelled) {
+        setMessages([welcomeMsg]);
+      }
+    }
+
+    loadExistingConversation();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAnalysis?.run_id, activeAnalysis?.analysis_id, backendOnline, usingMockRepos]);
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -130,9 +175,14 @@ export default function DebuggingChatbot({
       const response = await sendAiChatMessage({
         pipelineId,
         message: trimmed,
+        conversationId,
         context: chatContext,
         history: historyPayload,
       });
+
+      if (response?.conversation_id) {
+        setConversationId(response.conversation_id);
+      }
 
       const replyText =
         response?.reply ||
@@ -147,7 +197,8 @@ export default function DebuggingChatbot({
           id: `ai-${Date.now()}`,
           role: "assistant",
           content: replyText,
-          timestamp: new Date().toISOString(),
+          suggestions: Array.isArray(response?.suggestions) ? response.suggestions : [],
+          timestamp: response?.created_at || new Date().toISOString(),
         },
       ]);
     } catch (err) {
@@ -255,6 +306,16 @@ export default function DebuggingChatbot({
                     }`}
                   >
                     <p className="whitespace-pre-wrap">{msg.content}</p>
+                    {!isUser && Array.isArray(msg.suggestions) && msg.suggestions.length > 0 && (
+                      <ul className="mt-2 space-y-1 border-t border-[#E8E9ED] pt-2 text-xs text-[#20232B]">
+                        {msg.suggestions.map((sug, sIdx) => (
+                          <li key={sIdx} className="flex items-start gap-1.5">
+                            <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#6879D8]" />
+                            <span>{sug}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     <div
                       className={`mt-1.5 text-[10px] ${
                         isUser ? "text-right text-white/75" : "text-[#858B98]"

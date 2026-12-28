@@ -70,14 +70,41 @@ export async function fetchAnalysisHistory(owner, repo, { page = 1, perPage = 20
 
 /**
  * Send a context-aware debugging question to the FastAPI AI chatbot endpoint.
- * Expected backend endpoint: POST /api/ai/chat
+ * Backend endpoint: POST /api/ai/chat
  */
-export async function sendAiChatMessage({ pipelineId, message, context, history = [] }) {
+export async function sendAiChatMessage({
+  pipelineId,
+  message,
+  conversationId = null,
+  context = null,
+  history = [],
+}) {
   const { data } = await apiClient.post("/ai/chat", {
     pipeline_id: pipelineId,
     message,
+    conversation_id: conversationId,
     context,
     history,
   });
+  return data;
+}
+
+/**
+ * List persisted chat conversations for a pipeline run.
+ * Backend endpoint: GET /api/ai/chat/conversations?pipeline_id={id}
+ */
+export async function fetchChatConversations(pipelineId) {
+  const { data } = await apiClient.get("/ai/chat/conversations", {
+    params: { pipeline_id: pipelineId },
+  });
+  return data;
+}
+
+/**
+ * Retrieve chronological messages for a persisted chat conversation.
+ * Backend endpoint: GET /api/ai/chat/{conversation_id}
+ */
+export async function fetchChatHistory(conversationId) {
+  const { data } = await apiClient.get(`/ai/chat/${conversationId}`);
   return data;
 }
