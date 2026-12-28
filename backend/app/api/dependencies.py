@@ -2,14 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.error_analyzer import ErrorAnalyzer
-from app.ai.llm_client import create_llm_client
+from app.ai.llm_client import BaseLLMClient, create_llm_client
 from app.core.config import Settings, get_settings
 from app.database.connection import get_db_session
 from app.services.analysis_service import AnalysisService
+from app.services.chat_service import ChatService
 from app.services.github_service import GitHubService
 from app.services.log_service import LogProcessingService
 from app.services.workflow_service import WorkflowService
@@ -67,3 +68,32 @@ def get_analysis_service(
 
 
 AnalysisServiceDep = Annotated[AnalysisService, Depends(get_analysis_service)]
+
+
+def get_current_user_id(
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> str:
+    """Resolve current user identifier for conversation ownership (defaults to 'default' in MVP)."""
+    if x_user_id and x_user_id.strip():
+        return x_user_id.strip()[:120]
+    return "default"
+
+
+CurrentUserIdDep = Annotated[str, Depends(get_current_user_id)]
+
+
+def get_llm_client(settings: SettingsDep) -> BaseLLMClient | None:
+    """Provide the configured LLM client instance (or None if unconfigured)."""
+    return create_llm_client(settings=settings)
+
+
+def get_chat_service(
+    settings: SettingsDep,
+    llm_client: Annotated[BaseLLMClient | None, Depends(get_llm_client)],
+    db: DbSessionDep,
+) -> ChatService:
+    """Provide a ChatService instance."""
+    return ChatService(settings=settings, llm_client=llm_client, db=db)
+
+
+ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]

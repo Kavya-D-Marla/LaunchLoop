@@ -132,3 +132,35 @@ pytest tests/ -v
 | `POST` | `/api/analysis/{owner}/{repo}/{run_id}` | Run AI (or rule-based fallback) diagnosis and persist to DB |
 | `GET` | `/api/analysis/{analysis_id}` | Retrieve a stored analysis by ID |
 | `GET` | `/api/analysis/{owner}/{repo}/history` | Get paginated failure analysis history for a repository |
+| `POST` | `/api/ai/chat` | Send a context-aware debugging message and persist the turn |
+| `GET` | `/api/ai/chat/conversations` | List conversations for a `pipeline_id` |
+| `GET` | `/api/ai/chat/{conversation_id}` | Retrieve chronological messages for a conversation |
+
+### AI Debugging Chatbot Contract
+
+`POST /api/ai/chat`
+```json
+{
+  "pipeline_id": 123,
+  "message": "Why did my pipeline fail?",
+  "conversation_id": null
+}
+```
+Response:
+```json
+{
+  "conversation_id": "generated-uuid",
+  "pipeline_id": 123,
+  "message": "Your pipeline failed because a required Python dependency was missing.",
+  "role": "assistant",
+  "suggestions": [
+    "Add the missing dependency to requirements.txt.",
+    "Ensure dependencies are installed in GitHub Actions."
+  ],
+  "analysis_source": "ai",
+  "provider": "gemini",
+  "model": "gemini-2.0-flash",
+  "human_approval_required": true,
+  "created_at": "2026-12-28T07:30:00Z"
+}
+```
