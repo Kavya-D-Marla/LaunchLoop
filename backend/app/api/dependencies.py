@@ -11,8 +11,12 @@ from app.core.config import Settings, get_settings
 from app.database.connection import get_db_session
 from app.services.analysis_service import AnalysisService
 from app.services.chat_service import ChatService
+from app.services.document_service import DocumentProcessingService
+from app.services.embedding_service import EmbeddingService
 from app.services.github_service import GitHubService
 from app.services.log_service import LogProcessingService
+from app.services.rag_service import RAGService
+from app.services.vector_service import VectorRetrievalService
 from app.services.workflow_service import WorkflowService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -87,13 +91,57 @@ def get_llm_client(settings: SettingsDep) -> BaseLLMClient | None:
     return create_llm_client(settings=settings)
 
 
+def get_document_service(settings: SettingsDep) -> DocumentProcessingService:
+    """Provide a DocumentProcessingService instance."""
+    return DocumentProcessingService(settings=settings)
+
+
+def get_embedding_service(settings: SettingsDep) -> EmbeddingService:
+    """Provide an EmbeddingService instance."""
+    return EmbeddingService(settings=settings)
+
+
+def get_vector_service(
+    settings: SettingsDep,
+    embedding_service: Annotated[EmbeddingService, Depends(get_embedding_service)],
+    db: DbSessionDep,
+) -> VectorRetrievalService:
+    """Provide a VectorRetrievalService instance."""
+    return VectorRetrievalService(
+        settings=settings,
+        embedding_service=embedding_service,
+        db=db,
+    )
+
+
+def get_rag_service(
+    settings: SettingsDep,
+    document_service: Annotated[DocumentProcessingService, Depends(get_document_service)],
+    vector_service: Annotated[VectorRetrievalService, Depends(get_vector_service)],
+    db: DbSessionDep,
+) -> RAGService:
+    """Provide a RAGService instance."""
+    return RAGService(
+        settings=settings,
+        document_service=document_service,
+        vector_service=vector_service,
+        db=db,
+    )
+
+
 def get_chat_service(
     settings: SettingsDep,
     llm_client: Annotated[BaseLLMClient | None, Depends(get_llm_client)],
     db: DbSessionDep,
+    rag_service: Annotated[RAGService, Depends(get_rag_service)],
 ) -> ChatService:
-    """Provide a ChatService instance."""
-    return ChatService(settings=settings, llm_client=llm_client, db=db)
+    """Provide a RAG-enabled ChatService instance."""
+    return ChatService(
+        settings=settings,
+        llm_client=llm_client,
+        db=db,
+        rag_service=rag_service,
+    )
 
 
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]

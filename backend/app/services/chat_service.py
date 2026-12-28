@@ -27,12 +27,14 @@ from app.schemas.chat import (
     ConversationListResponse,
     ConversationSummary,
 )
+from app.services.rag_service import RAGService
+from app.services.vector_service import RetrievedChunk
 
 logger = get_logger(__name__)
 
 
 class ChatService:
-    """Handles context-aware CI/CD debugging conversations and persistence."""
+    """Handles context-aware CI/CD debugging conversations with RAG and persistence."""
 
     def __init__(
         self,
@@ -40,10 +42,12 @@ class ChatService:
         settings: Settings,
         llm_client: BaseLLMClient | None,
         db: AsyncSession,
+        rag_service: RAGService | None = None,
     ) -> None:
         self._settings = settings
         self._llm_client = llm_client
         self._db = db
+        self._rag = rag_service
 
     async def _load_pipeline_context(
         self,
@@ -103,12 +107,14 @@ class ChatService:
         user_message: str,
         pipeline_id: int,
         context: dict[str, Any],
+        retrieved_chunks: list[RetrievedChunk] | None = None,
     ) -> ChatLLMOutput:
         """Deterministic, context-aware fallback when LLM is unavailable or fails."""
         q = user_message.lower()
         repo = context.get("repository") or "your repository"
         workflow = context.get("workflow_name") or "CI workflow"
         analysis = context.get("analysis") if isinstance(context.get("analysis"), dict) else {}
+        chunks = retrieved_chunks or []
 
         category = analysis.get("error_category") or "Pipeline Issue"
         root_cause = analysis.get("root_cause") or context.get("error_summary")
@@ -125,16 +131,33 @@ class ChatService:
             if isinstance(tip, str) and tip not in suggestions:
                 suggestions.append(tip)
 
-        if not root_cause:
+        source_note = ""
+        if chunks:
+            sources = ", ".join(dict.fromkeys(c.source_type for c in chunks[:3]))
+            source_note = f" (Retrieved context sources: {sources})"
+
+        if not root_cause and not chunks:
             return ChatLLMOutput(
                 message=(
-                    f"I don't have stored failure logs or an AI diagnosis for pipeline Run #{pipeline_id} yet. "
-                    f"Run an analysis on {repo} first (or ensure logs are available), and I can walk you through the root cause and fix steps."
+                    f"I don't have stored failure logs, an AI diagnosis, or matching knowledge base "
+                    f"chunks for pipeline Run #{pipeline_id} yet. "
+                    f"Run an analysis on {repo} first so I can inspect the logs and suggest verified fixes."
                 ),
                 suggestions=[
                     "Trigger POST /api/analysis/{owner}/{repo}/{run_id} to extract logs and root cause.",
                     "Check the GitHub Actions run page if logs have expired.",
                 ],
+            )
+
+        if not root_cause and chunks:
+            top_chunk = chunks[0]
+            return ChatLLMOutput(
+                message=(
+                    f"Confirmed pipeline logs for Run #{pipeline_id} are not available yet, "
+                    f"but based on retrieved {top_chunk.source_type} context: {top_chunk.content}"
+                ),
+                suggestions=suggestions
+                or ["Run pipeline analysis to confirm the exact failing step in this run."],
             )
 
         if "prevent" in q or "future" in q or "avoid" in q:
@@ -144,6 +167,7 @@ class ChatService:
             )
             if prevention_tips:
                 msg += f" Specifically: {prevention_tips[0]}"
+            msg += source_note
         elif "fix" in q or "solve" in q or "resolve" in q:
             first_fix = raw_fixes[0] if raw_fixes and isinstance(raw_fixes[0], dict) else None
             if first_fix:
@@ -155,16 +179,19 @@ class ChatService:
                 if steps:
                     msg += f" Steps: {steps}"
             else:
-                msg = f"Review {component} based on the root cause: {root_cause}"
+                msg = f"Review {component} based on the confirmed root cause: {root_cause}"
+            msg += source_note
         elif "simple" in q or "explain" in q:
             msg = (
                 f"In simple terms, {workflow} (Run #{pipeline_id}) failed due to a {category} in {component}. "
                 + (explanation or root_cause)
+                + source_note
             )
         else:
             msg = (
-                f"Your {workflow} pipeline (Run #{pipeline_id}) in {repo} failed with a {category} "
-                f"affecting {component}. Probable root cause: {root_cause}"
+                f"Confirmed finding for {workflow} (Run #{pipeline_id}) in {repo}: "
+                f"it failed with a {category} affecting {component}. Probable root cause: {root_cause}"
+                + source_note
             )
 
         if not suggestions:
@@ -242,6 +269,27 @@ class ChatService:
             self._db.add(conversation)
             await self._db.flush()
 
+        # RAG: ingest current pipeline context & retrieve relevant chunks (permission-filtered)
+        retrieved_chunks: list[RetrievedChunk] = []
+        if self._rag is not None:
+            await self._rag.ingest_pipeline_context(
+                user_id=user_id,
+                pipeline_id=request.pipeline_id,
+                pipeline_context=pipeline_context,
+            )
+            analysis_dict = (
+                pipeline_context.get("analysis")
+                if isinstance(pipeline_context.get("analysis"), dict)
+                else {}
+            )
+            retrieved_chunks = await self._rag.retrieve_relevant_context(
+                query=request.message,
+                user_id=user_id,
+                pipeline_id=request.pipeline_id,
+                repository_full_name=pipeline_context.get("repository"),
+                error_type=analysis_dict.get("error_category"),
+            )
+
         # Generate AI reply (or graceful fallback)
         analysis_source = "rule_based_fallback"
         provider = "rule_based"
@@ -254,6 +302,7 @@ class ChatService:
                 user_message=request.message,
                 pipeline_context=pipeline_context,
                 conversation_history=prior_messages,
+                retrieved_chunks=retrieved_chunks,
                 max_log_chars=self._settings.max_ai_log_chars,
             )
             try:
@@ -274,6 +323,7 @@ class ChatService:
                 user_message=request.message,
                 pipeline_id=request.pipeline_id,
                 context=pipeline_context,
+                retrieved_chunks=retrieved_chunks,
             )
 
         now = datetime.now(timezone.utc)

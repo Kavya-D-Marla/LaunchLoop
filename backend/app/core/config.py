@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     max_log_lines_per_job: int = Field(default=5000, gt=0)
     max_ai_log_chars: int = Field(default=12000, gt=500)
 
+    # RAG & Vector Retrieval settings
+    rag_embedding_dim: int = Field(default=768, gt=0)
+    rag_chunk_size: int = Field(default=900, gt=100)
+    rag_chunk_overlap: int = Field(default=150, ge=0)
+    rag_top_k: int = Field(default=5, ge=1, le=20)
+    rag_min_similarity: float = Field(default=0.20, ge=0.0, le=1.0)
+    gemini_embedding_model: str = "text-embedding-004"
+    openai_embedding_model: str = "text-embedding-3-small"
+
     @field_validator("github_api_base_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
